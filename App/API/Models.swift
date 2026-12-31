@@ -259,10 +259,45 @@ enum DateParsing {
         return f
     }()
 
+    // Cumulative days at each month boundary in a non-leap year.
+    private static let monthStarts = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365]
+
+    /// Parse the common UTC wall clock without serializing concurrent buckets on DateFormatter.
+    /// Leave historical dates and noncanonical inputs to the original formatter.
+    private static func parseSeconds(_ bytes: UnsafeBufferPointer<UInt8>) -> Date? {
+        guard bytes.count == 19, bytes[4] == 45, bytes[7] == 45, bytes[10] == 84,
+              bytes[13] == 58, bytes[16] == 58 else { return nil }
+
+        func pair(_ i: Int) -> Int? {
+            let a = bytes[i] &- 48, b = bytes[i + 1] &- 48
+            guard a < 10, b < 10 else { return nil }
+            return Int(a) * 10 + Int(b)
+        }
+        guard let century = pair(0), century >= 16, let yy = pair(2),
+              let month = pair(5), (1...12).contains(month), let day = pair(8), day > 0,
+              let hour = pair(11), hour < 24, let minute = pair(14), minute < 60,
+              let second = pair(17), second < 60 else { return nil }
+
+        let year = century * 100 + yy
+        let leap = year % 4 == 0 && (yy != 0 || year % 400 == 0)
+        let start = monthStarts[month - 1]
+        guard day <= monthStarts[month] - start + (leap && month == 2 ? 1 : 0) else { return nil }
+
+        func daysBeforeYear(_ y: Int) -> Int {
+            let n = y - 1
+            return 365 * n + n / 4 - n / 100 + n / 400
+        }
+        let days = daysBeforeYear(year) - daysBeforeYear(1970) + start + day - 1 + (leap && month > 2 ? 1 : 0)
+        return Date(timeIntervalSince1970: Double(days * 86400 + hour * 3600 + minute * 60 + second))
+    }
+
     static func wallClock(_ s: String) -> Date? {
+        // Preserve wall time: BucketColumns applies the local offset separately.
         var str = s
-        if let z = str.firstIndex(where: { $0 == "Z" || $0 == "+" }) { str = String(str[..<z]) }
-        if let dot = str.firstIndex(of: ".") { str = String(str[..<dot]) }
+        if let suffix = s.firstIndex(where: { $0 == "Z" || $0 == "+" || $0 == "." }) {
+            str = String(s[..<suffix])
+        }
+        if let parsed = str.withUTF8(parseSeconds) { return parsed }
         return isoWall.date(from: str)
     }
 
