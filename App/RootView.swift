@@ -32,6 +32,8 @@ struct RootView: View {
         .sheet(isPresented: $app.showSettings) { SettingsView() }
         .sheet(isPresented: Binding(get: { backupConsent }, set: { if !$0 { backupConsent = false } })) { BackupConsentView() }
         .task {
+            WidgetFeeder.syncAccess()
+            AttachmentDomains.reconcile()
             if timeline.buckets.isEmpty { await timeline.showCached() }
             Task { await ImmichClient.shared.prepareVideo() }
             Task { await LockedFolder.lock() }   // falls die App mit offenem gesperrten Ordner beendet wurde
@@ -49,7 +51,6 @@ struct RootView: View {
             LibraryWatcher.shared.start()
             LocalPending.shared.refresh()
             BackupEngine.shared.runIfDue()
-            WidgetFeeder.syncAccess()
             OfflineSync.shared.timeline = timeline
             // Widgets füllen, wenn die Zeitleiste steht (leise im Hintergrund)
             Task { try? await Task.sleep(for: .seconds(12)); await WidgetFeeder.update(timeline: timeline) }

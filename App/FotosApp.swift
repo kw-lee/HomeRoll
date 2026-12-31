@@ -31,6 +31,8 @@ struct FotosApp: App {
             .environment(timeline)
             .appTheme(app.theme)
             .onReceive(NotificationCenter.default.publisher(for: .sessionExpired)) { _ in
+                AppGroup.saveAccess(nil)
+                AttachmentDomains.reconcile()
                 app.loggedIn = false
             }
             // Tippen auf einen Treffer in der iPhone-Suche → wie ein homeroll://-Link

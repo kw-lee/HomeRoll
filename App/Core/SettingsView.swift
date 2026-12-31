@@ -20,6 +20,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
+                AttachmentSettings()
                 Section {
                     ForEach(AppTheme.allCases) { t in
                         Button {

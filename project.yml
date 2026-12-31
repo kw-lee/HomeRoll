@@ -27,6 +27,8 @@ targets:
     dependencies:
       - target: FotosShare
       - target: FotosWidget
+      - target: HomeRollMessages
+      - target: HomeRollFiles
     entitlements:
       path: App/HomeRoll.entitlements
       properties:
@@ -117,4 +119,69 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.homeroll.app.widget
         TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: NO
+
+  HomeRollMessages:
+    type: app-extension.messages
+    platform: iOS
+    sources:
+      - path: Messages
+      - path: Shared
+      - path: Attachments
+      - path: Resources/Attachments.xcstrings
+    entitlements:
+      path: Messages/HomeRollMessages.entitlements
+      properties:
+        com.apple.security.application-groups: [group.org.homeroll.app]
+    info:
+      path: Messages/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDisplayName: HomeRoll
+        CFBundleDevelopmentRegion: en
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.message-payload-provider
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).MessagesViewController
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.homeroll.app.messages
+        ASSETCATALOG_COMPILER_APPICON_NAME: iMessage App Icon
+        TARGETED_DEVICE_FAMILY: "1,2"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        GENERATE_INFOPLIST_FILE: NO
+
+  HomeRollFiles:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: FilesProvider
+      - path: Shared
+      - path: Attachments
+      - path: Resources/Attachments.xcstrings
+    entitlements:
+      path: FilesProvider/HomeRollFiles.entitlements
+      properties:
+        com.apple.security.application-groups: [group.org.homeroll.app]
+    info:
+      path: FilesProvider/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDisplayName: HomeRoll
+        CFBundleDevelopmentRegion: en
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.fileprovider-nonui
+          NSExtensionFileProviderDocumentGroup: group.org.homeroll.app
+          NSExtensionFileProviderSupportsEnumeration: true
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PhotoProvider
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.homeroll.app.files
+        TARGETED_DEVICE_FAMILY: "1,2"
+        APPLICATION_EXTENSION_API_ONLY: YES
         GENERATE_INFOPLIST_FILE: NO

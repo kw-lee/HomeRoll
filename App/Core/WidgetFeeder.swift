@@ -91,7 +91,12 @@ enum WidgetFeeder {
     /// Zugang für die Teilen-Erweiterung aktuell halten.
     static func syncAccess() {
         let c = ImmichClient.shared
-        if let u = c.baseURL, let t = c.token { AppGroup.saveAccess(.init(server: u.absoluteString, token: t)) }
+        if let u = c.baseURL, let t = c.token {
+            let current = AppGroup.loadAccess()
+            if current?.server != u.absoluteString || current?.token != t {
+                AppGroup.saveAccess(.init(server: u.absoluteString, token: t))
+            }
+        }
         else { AppGroup.saveAccess(nil) }
     }
 }

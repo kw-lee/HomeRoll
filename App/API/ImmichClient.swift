@@ -212,6 +212,7 @@ final class ImmichClient: NSObject, URLSessionDelegate, @unchecked Sendable {
         Keychain.set(nil, for: "accessToken")
         videoLock.withLock { videoFallback = [:]; realtimeHLS = nil }
         AppGroup.saveAccess(nil)
+        Task { @MainActor in AttachmentDomains.reconcile() }
         // Bilder/Antworten des Kontos nicht auf dem Gerät lassen (bis 1 GB, GitHub-Issue #8)
         session.configuration.urlCache?.removeAllCachedResponses()
         URLCache.shared.removeAllCachedResponses()

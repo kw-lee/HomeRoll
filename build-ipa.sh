@@ -47,6 +47,8 @@ rm -rf Payload; mkdir Payload; cp -R "$APP" Payload/
 P=Payload/HomeRoll.app
 codesign -f -s "$SIGN_ID" --entitlements Widget/FotosWidget.entitlements "$P/PlugIns/FotosWidget.appex"
 codesign -f -s "$SIGN_ID" --entitlements Share/FotosShare.entitlements "$P/PlugIns/FotosShare.appex"
+codesign -f -s "$SIGN_ID" --entitlements Messages/HomeRollMessages.entitlements "$P/PlugIns/HomeRollMessages.appex"
+codesign -f -s "$SIGN_ID" --entitlements FilesProvider/HomeRollFiles.entitlements "$P/PlugIns/HomeRollFiles.appex"
 codesign -f -s "$SIGN_ID" --entitlements App/HomeRoll.entitlements "$P"
 # Keine Spuren des Bau-Rechners veröffentlichen (Baupfade enthalten sonst den Mac-Benutzernamen)
 if [ "$LOCAL_SIGN" = 0 ] && grep -raqiF -e "$USER" -e "$HOME" Payload; then

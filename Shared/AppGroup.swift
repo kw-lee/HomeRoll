@@ -19,7 +19,7 @@ enum AppGroup {
     static var container: URL? { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: id) }
 
     /// Server + Token für die Teilen-Erweiterung (nur eine Datei im Gruppen-Ordner, bei Abmelden gelöscht).
-    struct Access: Codable { let server: String; let token: String }
+    struct Access: Codable, Equatable { let server: String; let token: String; var filesDomain: String? = nil }
     private static var accessFile: URL? { container?.appendingPathComponent("zugang.json") }
 
     static func saveAccess(_ a: Access?) {
