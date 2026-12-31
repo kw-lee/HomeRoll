@@ -804,8 +804,26 @@ struct PhotoGrid: UIViewRepresentable {
             if let s = scrubber { s.update(scrolling: sv.isDragging || sv.isDecelerating || s.dragging) }
         }
 
+        private var readAhead: Task<Void, Never>?
+
         func checkTop() {
             guard let i = topIndex(), i != lastTop else { return }
+            readAhead?.cancel()
+            // When moving toward older photos, stay a few rows ahead of UIKit.
+            // Keep only one serial, disk-only reader and drop obsolete work on jumps.
+            if i < lastTop, (columns == 3 || columns == 5), i <= parent.items.count {
+                let start = max(0, i - columns * 6)
+                let ids = parent.items[start..<i].reversed().compactMap { item -> String? in
+                    guard case .asset(let asset, _) = item else { return nil }
+                    return asset.id
+                }
+                readAhead = Task {
+                    for id in ids {
+                        guard !Task.isCancelled else { return }
+                        _ = await ImageCache.shared.loadStored(id, .thumbnail)
+                    }
+                }
+            }
             lastTop = i; parent.onTop(i)
         }
 

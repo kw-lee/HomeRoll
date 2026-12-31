@@ -11,8 +11,11 @@ final class ImageCache: @unchecked Sendable {
     func get(_ k: String) -> UIImage? { cache.object(forKey: k as NSString) }
     /// Abmelden: alle Bilder und Fassungen des Kontos vergessen
     func purge() {
-        cache.removeAllObjects()
-        lock.withLock { hashes = [:]; missing = []; versions = [:]; videos = []; noFrame = [] }
+        lock.withLock {
+            storedReads.removeAll()
+            cache.removeAllObjects()
+            hashes = [:]; missing = []; versions = [:]; videos = []; noFrame = []
+        }
         UserDefaults.standard.removeObject(forKey: "thumbVersions")
         try? FileManager.default.removeItem(at: Self.frameFolder)
     }
@@ -41,6 +44,7 @@ final class ImageCache: @unchecked Sendable {
             lock.unlock(); return
         }
         let old = hashes[id]; hashes[id] = h
+        if let old, old != h { invalidateStoredReads(id) }
         let arrived = missing.remove(id) != nil
         lock.unlock()
         if let old, old != h {
@@ -76,7 +80,11 @@ final class ImageCache: @unchecked Sendable {
         return parts.isEmpty ? nil : parts.joined(separator: "-")
     }
     func bump(_ id: String) {
-        let d = lock.withLock { versions[id] = String(Int(Date().timeIntervalSince1970)); return versions }
+        let d = lock.withLock {
+            invalidateStoredReads(id)
+            versions[id] = String(Int(Date().timeIntervalSince1970))
+            return versions
+        }
         UserDefaults.standard.set(d, forKey: "thumbVersions")
         for s in ["thumbnail", "preview", "fullsize"] {
             cache.removeObject(forKey: "\(id)-\(s)" as NSString)
@@ -209,20 +217,42 @@ final class ImageCache: @unchecked Sendable {
         return UIImage(cgImage: cg)
     }
 
-    /// Nur Speicher und iPhone – nie das Netz (dichte Zoom-Stufen, offline).
+    // Disk-only callers must never join a task that can fall back to the network.
+    private var storedReads: [String: (token: UUID, task: Task<UIImage?, Never>)] = [:]
+
+    // Called with lock held. Old tasks cannot publish over a newer image.
+    private func invalidateStoredReads(_ id: String) {
+        storedReads.removeValue(forKey: "\(id)-thumbnail")
+        storedReads.removeValue(forKey: "\(id)-preview")
+    }
+
     func loadStored(_ id: String, _ size: ImmichClient.Size) async -> UIImage? {
         let key = "\(id)-\(size.rawValue)"
-        if let i = get(key) { return i }
-        guard let k = kind(size) else { return nil }
-        let img = await Task.detached(priority: .userInitiated) { () -> UIImage? in
-            guard let d = OfflineStore.shared.data(k, id) else { return nil }
-            #if HOMEROLL_BENCHMARK && targetEnvironment(simulator)
-            LaunchBenchmark.decodes.record(id)
-            #endif
-            return ImageCache.decode(d)
-        }.value
-        if let img { set(key, img) }
-        return img
+        if let image = get(key) { return image }
+        guard let kind = kind(size) else { return nil }
+        let read: Task<UIImage?, Never>? = lock.withLock {
+            if let existing = storedReads[key] { return existing.task }
+            guard hashes[id] != nil, get(key) == nil else { return nil }
+            let token = UUID()
+            let task = Task.detached(priority: .userInitiated) { [self] () -> UIImage? in
+                let image = OfflineStore.shared.data(kind, id).flatMap { data in
+                    #if HOMEROLL_BENCHMARK && targetEnvironment(simulator)
+                    LaunchBenchmark.decodes.record(id)
+                    #endif
+                    return ImageCache.decode(data)
+                }
+                return lock.withLock {
+                    guard storedReads[key]?.token == token else { return nil }
+                    storedReads.removeValue(forKey: key)
+                    if let image { set(key, image) }
+                    return image
+                }
+            }
+            storedReads[key] = (token, task)
+            return task
+        }
+        guard let read else { return get(key) }
+        return await read.value
     }
 
     /// Hintergrund-Füllung des Offline-Speichers: nur laden und ablegen, nicht dekodieren.
