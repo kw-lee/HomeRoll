@@ -60,8 +60,8 @@ final class OfflineStore: @unchecked Sendable {
     }
 
     func data(_ kind: Kind, _ id: String) -> Data? {
-        // Beim Start ist der Index noch unvollständig. Der aktuelle Hash
-        // bestimmt den Dateinamen bereits eindeutig, auch während scan().
+        // The index may still be loading at launch. The current hash gives us
+        // the exact filename, so we can read it directly while scan() runs.
         guard let n = name(id) else { return nil }
         guard lock.withLock({ !ready || keys[kind]?[id] == n }) else { return nil }
         let u = url(kind, n)

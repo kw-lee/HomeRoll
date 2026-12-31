@@ -300,9 +300,9 @@ final class TimelineStore {
     }
     @ObservationIgnored private var loadAllTask: Task<Void, Never>?
 
-    // Das erste Raster nicht auf den 800-ms-Sammellauf warten lassen.
-    // Nur das zusammenhängende Ende zeigen, nie einen zufällig zuerst geladenen alten Monat.
-    // PhotoGrid hält beim späteren Einfügen älterer Monate den Abstand zum Ende.
+    // Show the newest photos without waiting for the 800 ms batch update.
+    // Stop at the first missing month so an older month cannot appear first.
+    // PhotoGrid preserves the distance from the bottom as older months arrive.
     private func showLaunchGridIfNeeded() {
         guard gridCells.isEmpty, localAssets.isEmpty else { return }
         var months: [TimeBucket] = []
@@ -318,8 +318,8 @@ final class TimelineStore {
         }
         guard remaining < 512 else { return }
         let (all, cells, index) = Self.build(months.reversed(), lists.reversed())
-        // Nur die ersten Bildschirmseiten lokal vorbereiten. Das Raster
-        // wartet nicht darauf, und es werden keine Serveranfragen ausgelöst.
+        // Warm the first few screens from disk without blocking the grid
+        // or requesting anything from the server.
         warmLaunchThumbnails(all.suffix(64).reversed().map(\.id))
         allLoaded = all
         gridIndex = index

@@ -309,7 +309,7 @@ final class AssetCell: UICollectionViewCell {
         accessibilityTraits = selected == true ? [.image, .selected] : .image
     }
 
-    /// Speicher → iPhone/Server ohne Überblendung; neu auch nach `.thumbChanged`.
+    /// Show the cached or fetched image without fading, including after `.thumbChanged`.
     func loadImage() {
         task?.cancel()
         let c = ImageCache.shared, want = id, size = size
@@ -361,8 +361,8 @@ final class DenseCell: UICollectionViewCell {
             let img = load ? await c.load(want, .thumbnail) : await c.loadStored(want, .thumbnail)
             guard let self, self.id == want, !Task.isCancelled else { return }
             if let img { self.image.image = img; return }
-            // Die dichteste Stufe lädt nie vom Server. Nur bei fehlender Datei
-            // dort einen Ersatz zeigen, damit Offline-Kacheln nicht leer bleiben.
+            // The densest grid never fetches from the server. Use a placeholder
+            // only when the local thumbnail is missing so offline cells stay visible.
             guard !load else { return }
             let fallback = await Task.detached { c.placeholder(want) }.value
             guard self.id == want, !Task.isCancelled, self.image.image == nil else { return }
