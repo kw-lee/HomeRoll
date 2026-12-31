@@ -1,7 +1,5 @@
 name: HomeRoll IPA
 on:
-  push:
-    branches: [perf/cached-launch]
   workflow_dispatch:
 
 permissions:
