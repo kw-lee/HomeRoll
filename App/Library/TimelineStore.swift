@@ -156,7 +156,9 @@ final class TimelineStore {
         guard let raw = try? Data(contentsOf: dir.appendingPathComponent("buckets.json")),
               let b = try? JSONDecoder().decode([TimeBucket].self, from: raw) else { return }
         if buckets.isEmpty { buckets = b.sorted { $0.timeBucket < $1.timeBucket } }
-        let files = buckets.reversed().compactMap { t in file(t.timeBucket).map { (t.timeBucket, $0) } }
+        let files = buckets.reversed().map { t in
+            (t.timeBucket, dir.appendingPathComponent("b-\(t.timeBucket).json"))
+        }
         let gen = generation
         restoring = true
         // Monate, die beim Speichern noch keine Server-Vorschauen hatten, einmal frisch holen (die neuesten zuerst,
@@ -186,7 +188,9 @@ final class TimelineStore {
                 if let n = self.buckets.first(where: { $0.timeBucket == k })?.count, n != a.count {
                     self.forget(k); Task { await self.load(k) }; continue
                 }
-                self.bucket(k).set(a, days: days); self.scheduleRebuild()
+                self.bucket(k).set(a, days: days)
+                self.showLaunchGridIfNeeded()
+                self.scheduleRebuild()
                 if self.bucket(k).missing > 0, refresh > 0 { refresh -= 1; Task { await self.load(k, force: true) } }
             }
             self?.restoring = false
@@ -296,6 +300,31 @@ final class TimelineStore {
     }
     @ObservationIgnored private var loadAllTask: Task<Void, Never>?
 
+    // Das erste Raster nicht auf den 800-ms-Sammellauf warten lassen.
+    // Nur das zusammenhängende Ende zeigen, nie einen zufällig zuerst geladenen alten Monat.
+    // PhotoGrid hält beim späteren Einfügen älterer Monate den Abstand zum Ende.
+    private func showLaunchGridIfNeeded() {
+        guard gridCells.isEmpty, localAssets.isEmpty else { return }
+        var months: [TimeBucket] = []
+        var lists: [[Asset]?] = []
+        var remaining = 512
+        for b in buckets.reversed() {
+            guard let list = data[b.timeBucket]?.assets else { break }
+            let tail = Array(list.suffix(remaining))
+            months.append(b)
+            lists.append(tail)
+            remaining -= tail.count
+            if remaining == 0 { break }
+        }
+        guard remaining < 512 else { return }
+        let (all, cells, index) = Self.build(months.reversed(), lists.reversed())
+        allLoaded = all
+        gridIndex = index
+        gridCells = cells
+        version += 1
+        PerfLog.mark("Startraster bereit: \(cells.count) Objekte")
+    }
+
     /// Höchstens alle 0,8 s neu bündeln, solange noch Monate eintreffen.
     private func scheduleRebuild() {
         contentRevision += 1
@@ -313,9 +342,10 @@ final class TimelineStore {
         let t = Task { @MainActor in
             await prev?.value
             guard builtRevision != contentRevision else { return }
-            let rev = contentRevision
+            let rev = contentRevision, gen = generation
             let bs = buckets, lists = bs.map { data[$0.timeBucket]?.assets }, local = localAssets
             let (all, cells, idx) = await Task.detached(priority: .userInitiated) { Self.build(bs, lists, local) }.value
+            guard gen == generation else { return }
             allLoaded = all; gridCells = cells; gridIndex = idx
             builtRevision = rev
             version += 1
@@ -326,7 +356,7 @@ final class TimelineStore {
     }
 
     private nonisolated static func build(_ bs: [TimeBucket], _ lists: [[Asset]?], _ local: [Asset] = []) -> ([Asset], [GridItemRef], [String: Int]) {
-        let total = bs.reduce(0) { $0 + $1.count }
+        let total = zip(bs, lists).reduce(0) { $0 + ($1.1?.count ?? $1.0.count) }
         var all: [Asset] = []; all.reserveCapacity(total)
         var cells: [GridItemRef] = []; cells.reserveCapacity(total)
         for (b, list) in zip(bs, lists) {

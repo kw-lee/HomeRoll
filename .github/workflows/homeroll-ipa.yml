@@ -1,0 +1,42 @@
+name: HomeRoll IPA
+on:
+  push:
+    branches: [perf/cached-launch]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homeroll-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check iOS SDK and install XcodeGen
+        run: |
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iOS SDK $sdk"
+          test "${sdk%%.*}" -ge 26
+          if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
+      - name: Build ad hoc IPA for SideStore
+        run: bash build-ipa.sh --local-sign -
+      - name: Verify package and record checksum
+        run: |
+          ipa=build-ipa/HomeRoll.ipa
+          unzip -tq "$ipa"
+          unzip -p "$ipa" Payload/HomeRoll.app/Info.plist | plutil -lint -
+          shasum -a 256 "$ipa" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: build-ipa/HomeRoll.ipa
+          name: HomeRoll-IPA
+          if-no-files-found: error
+          retention-days: 14
