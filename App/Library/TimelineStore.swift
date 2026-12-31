@@ -300,6 +300,12 @@ final class TimelineStore {
     }
     @ObservationIgnored private var loadAllTask: Task<Void, Never>?
 
+    /// All buckets may already be decoded while the grid still contains only the launch subset.
+    func loadForOfflineSync() async {
+        await loadAll()
+        if !Task.isCancelled, builtRevision != contentRevision { await rebuildNow() }
+    }
+
     // Show the newest photos without waiting for the 800 ms batch update.
     // Stop at the first missing month so an older month cannot appear first.
     // PhotoGrid preserves the distance from the bottom as older months arrive.

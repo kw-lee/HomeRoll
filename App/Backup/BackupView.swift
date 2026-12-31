@@ -131,6 +131,10 @@ private struct OfflineSection: View {
                 Text(String(localized: "Keine")).tag(-1)
                 Text("2 GB").tag(2); Text("10 GB").tag(10); Text("30 GB").tag(30); Text(String(localized: "Alle")).tag(0)
             }
+            Picker(String(localized: "Parallele Downloads"), selection: $sync.downloadMode) {
+                Text(String(localized: "Automatisch")).tag(0)
+                ForEach(OfflineDownloads.levels, id: \.self) { n in Text(verbatim: String(n)).tag(n) }
+            }
             if sync.running {
                 HStack {
                     ProgressView()
@@ -139,6 +143,16 @@ private struct OfflineSection: View {
                     Text(verbatim: ByteCountFormatter.string(fromByteCount: Int64(bytesPerSecond), countStyle: .file) + "/s")
                         .monospacedDigit()
                 }
+                HStack {
+                    Text(String(localized: "Download-Limit"))
+                    Text(verbatim: String(sync.downloadLimit))
+                    Spacer()
+                    if let seconds = sync.remainingSeconds, seconds > 0, bytesPerSecond > 0 {
+                        Text(String(localized: "Rest dieser Phase"))
+                        Text(verbatim: "≈ " + Duration.seconds(seconds).formatted(.time(pattern: .hourMinuteSecond)))
+                            .monospacedDigit()
+                    }
+                }.font(.caption).foregroundStyle(.secondary)
             } else if !sync.note.isEmpty {
                 Text(sync.note).foregroundStyle(.orange)
             }

@@ -185,8 +185,7 @@ final class Connectivity {
     }
 }
 
-/// Füllt den Offline-Speicher im Hintergrund: erst alle kleinen Vorschauen (~1 GB), dann die großen.
-/// Nur im WLAN, nur solange die App offen ist oder der nächtliche Hintergrund-Auftrag läuft.
+/// Cache recent thumbnails and previews before processing the rest of the library.
 @MainActor @Observable
 final class OfflineSync {
     static let shared = OfflineSync()
@@ -202,6 +201,11 @@ final class OfflineSync {
     var previewLimitGB = UserDefaults.standard.object(forKey: "offline.previewGB") as? Int ?? 0 {
         didSet { UserDefaults.standard.set(previewLimitGB, forKey: "offline.previewGB"); kick() }
     }
+    var downloadMode = UserDefaults.standard.integer(forKey: "offline.parallelism") {
+        didSet { UserDefaults.standard.set(downloadMode, forKey: "offline.parallelism") }
+    }
+    private(set) var downloadLimit = OfflineDownloads.initial
+    private(set) var remainingSeconds: Int?
     private(set) var running = false
     private(set) var note = ""
     /// Beim Scrollen/Zoomen keine Hintergrund-Downloads (Verbindungen und Rechenzeit gehören dann den Kacheln)
@@ -265,49 +269,80 @@ final class OfflineSync {
 
     private func run(_ t: TimelineStore) async {
         running = true
-        await t.loadAll()                     // Offline braucht die ganze Zeitleiste, nicht nur Angesehenes
+        await t.loadForOfflineSync()
         guard !Task.isCancelled, enabled else { return }
         let s = OfflineStore.shared
         // Neueste zuerst – das schaut man am häufigsten an
         let all = t.allLoaded.reversed().map(\.id)
-        for kind in OfflineStore.Kind.allCases {
+        let recent = min(500, all.count)
+        for (kind, ids) in [(OfflineStore.Kind.thumbnail, all.prefix(recent)),
+                            (.preview, all.prefix(recent)), (.thumbnail, all.dropFirst(recent)),
+                            (.preview, all.dropFirst(recent))] where !ids.isEmpty {
             guard !Task.isCancelled, enabled else { return }
             if kind == .preview, previewLimitGB != 0 {
                 let limit = max(0, previewLimitGB) << 30
                 if s.bytes(kind) >= limit { s.evict(kind, limit: limit); continue }
             }
             let todo = await Task.detached(priority: .utility) {
-                all.filter { ImageCache.shared.hash($0) != nil && !s.has(kind, $0) }
+                ids.filter { ImageCache.shared.hash($0) != nil && !s.has(kind, $0) }
             }.value
             guard !Task.isCancelled else { return }
             guard !todo.isEmpty else { continue }
             note = kind == .thumbnail ? String(localized: "Kleine Vorschauen") : String(localized: "Große Vorschauen")
             var metrics = OfflineDownloads.Metrics()
+            let network = OfflineNetworkMetrics()
+            var controller = OfflineDownloads.Controller(mode: downloadMode)
+            var completed = 0
+            var lastUpdate = ProcessInfo.processInfo.systemUptime
+            remainingSeconds = nil
+            downloadLimit = controller.limit
             var lowSpace = false
-            await OfflineDownloads.run(todo) { index in
+            await OfflineDownloads.run(todo, slots: { controller.limit }) { index in
+                let paused = Date() < busyUntil
+                if paused { remainingSeconds = nil }
                 while Date() < busyUntil, !Task.isCancelled, enabled,
                       Connectivity.shared.onWiFi, !Connectivity.shared.serverOffline {
                     try? await Task.sleep(for: .milliseconds(300))
                 }
                 guard !Task.isCancelled, enabled, Connectivity.shared.onWiFi,
                       !Connectivity.shared.serverOffline else { return false }
+                if paused {
+                    controller = OfflineDownloads.Controller(mode: downloadMode)
+                    downloadLimit = controller.limit
+                }
                 if kind == .preview, previewLimitGB != 0, s.bytes(kind) >= max(0, previewLimitGB) << 30 { return false }
                 // Keep the original disk-space check frequency without waiting for a batch.
-                if index % OfflineDownloads.limit == 0, freeSpace() < Self.minFree {
+                if index % OfflineDownloads.initial == 0, freeSpace() < Self.minFree {
                     lowSpace = true
                     return false
                 }
                 return true
             } fetch: { id in
-                await ImageCache.shared.fetchToStore(id, kind)
+                await ImageCache.shared.fetchToStore(id, kind, metrics: network)
             } completed: { outcome in
                 guard !Task.isCancelled else { return }
                 if case let .saved(bytes, _, _) = outcome { savedBytes += bytes }
+                let now = ProcessInfo.processInfo.systemUptime
+                let previous = controller.limit
+                if controller.mode != downloadMode {
+                    controller = OfflineDownloads.Controller(mode: downloadMode, now: now)
+                }
+                controller.record(outcome, now: now)
+                completed += 1
+                if controller.limit != previous {
+                    downloadLimit = controller.limit
+                    PerfLog.mark("Offline \(kind.rawValue) slots \(previous) -> \(controller.limit)")
+                }
+                if now - lastUpdate >= 1 {
+                    lastUpdate = now
+                    // Estimate only the current queue. A storage cap can stop it early.
+                    remainingSeconds = controller.rate.map { Int(Double(todo.count - completed) / $0) }
+                }
                 metrics.record(outcome)
-                if let report = metrics.report() { PerfLog.mark("Offline \(kind.rawValue): \(report)") }
+                if let report = metrics.report() { PerfLog.mark("Offline \(kind.rawValue): \(report) slots=\(controller.limit) \(network.report())") }
             }
             guard !Task.isCancelled else { return }
-            if let report = metrics.report(force: true) { PerfLog.mark("Offline \(kind.rawValue): \(report)") }
+            if let report = metrics.report(force: true) { PerfLog.mark("Offline \(kind.rawValue): \(report) slots=\(controller.limit) \(network.report())") }
             if lowSpace { note = String(localized: "iPhone-Speicher fast voll – pausiert"); return }
             guard enabled, Connectivity.shared.onWiFi, !Connectivity.shared.serverOffline else { note = ""; return }
             if kind == .preview, previewLimitGB != 0 {

@@ -28,6 +28,7 @@ final class ImmichClient: NSObject, URLSessionDelegate, @unchecked Sendable {
     private(set) var baseURL: URL?
     private(set) var token: String?
     private var session: URLSession!
+    private var offlineSession: URLSession!
     private let anchor: SecCertificate? = {
         guard let url = Bundle.main.url(forResource: "HeimnetzCA", withExtension: "der"),
               let data = try? Data(contentsOf: url) else { return nil }
@@ -46,6 +47,9 @@ final class ImmichClient: NSObject, URLSessionDelegate, @unchecked Sendable {
         cfg.httpMaximumConnectionsPerHost = 8
         cfg.timeoutIntervalForRequest = 30
         session = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
+        // Isolate the bulk transfer connection pool from interactive API and viewer requests.
+        cfg.httpMaximumConnectionsPerHost = OfflineDownloads.levels.max() ?? OfflineDownloads.initial
+        offlineSession = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
         // Der Schlüsselbund überlebt das Löschen der App, die Einstellungen nicht: Token ohne gültigen gespeicherten
         // Server stammen aus einer früheren Installation (oder 1.0.1 hat Eingaben zu früh gespeichert) → nicht nutzen,
         // sonst startet die App angemeldet mit kaputter Adresse und kommt nie zum Login (Issue #1). Die nächste
@@ -862,9 +866,16 @@ final class ImmichClient: NSObject, URLSessionDelegate, @unchecked Sendable {
     }
     func personThumbURL(_ id: String) -> URL? { try? url("people/\(id)/thumbnail") }
 
-    func data(_ url: URL) async throws -> Data {
+    func data(_ url: URL, offline: OfflineNetworkMetrics? = nil) async throws -> Data {
         let (d, resp): (Data, URLResponse)
-        do { (d, resp) = try await session.data(for: try authorized(url)); Connectivity.report(nil) }
+        do {
+            if let offline {
+                (d, resp) = try await offlineSession.data(for: try authorized(url), delegate: offline)
+            } else {
+                (d, resp) = try await session.data(for: try authorized(url))
+            }
+            Connectivity.report(nil)
+        }
         catch { Connectivity.report(error); throw error }
         guard let h = resp as? HTTPURLResponse, (200..<300).contains(h.statusCode) else {
             throw APIError.http((resp as? HTTPURLResponse)?.statusCode ?? 0, "Medien")

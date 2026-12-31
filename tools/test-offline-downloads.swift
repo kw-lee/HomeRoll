@@ -21,7 +21,45 @@ private actor Transfers {
 
 @main
 struct OfflineDownloadTests {
+    static func testController() {
+        func window(_ c: inout OfflineDownloads.Controller, _ end: Double, _ count: Int,
+                    request: Double = 0.12, failures: Int = 0) {
+            for i in 0..<count {
+                let outcome: OfflineDownloads.Outcome = i < failures ? .failed :
+                    .saved(bytes: 20000, request: request, write: 0.004)
+                c.record(outcome, now: i == count - 1 ? end : end - 1)
+            }
+        }
+        var auto = OfflineDownloads.Controller(now: 0)
+        precondition(auto.limit == 8)
+        window(&auto, 5, 160)
+        precondition(auto.limit == 12)
+        window(&auto, 10, 230)
+        precondition(auto.limit == 16)
+        window(&auto, 15, 235)
+        precondition(auto.limit == 12)
+        for end in [20.0, 25, 30] {
+            window(&auto, end, 220)
+            precondition(auto.limit == 12)
+        }
+        window(&auto, 35, 220, failures: 22)
+        precondition(auto.limit == 8)
+        window(&auto, 40, 210)
+        window(&auto, 45, 215, request: 0.8)
+        precondition(auto.limit == 4)
+        window(&auto, 50, 20, failures: 20)
+        precondition(auto.limit == 4)
+        var fast = OfflineDownloads.Controller(now: 0)
+        for i in 1...6 { window(&fast, Double(i * 5), 40 * i) }
+        precondition(fast.limit == 32)
+        var fixed = OfflineDownloads.Controller(mode: 16, now: 0)
+        window(&fixed, 5, 40, failures: 25)
+        precondition(fixed.limit == 16)
+        print("Adaptive growth, plateau, cooldown, latency, failure and fixed limits passed")
+    }
+
     @MainActor static func main() async {
+        testController()
         let ids = (0..<64).map(String.init)
         let old = Transfers()
         let start = ContinuousClock.now
@@ -53,6 +91,16 @@ struct OfflineDownloadTests {
         } fetch: { await gated.fetch($0) } completed: { _ in completed += 1 }
         let started = await gated.started
         precondition(completed == 11 && started == Set(ids.prefix(11)))
+        let resizing = Transfers()
+        var slots = 4, received = 0
+        await OfflineDownloads.run(ids, slots: { slots }, canStart: { _ in true },
+                                   fetch: { await resizing.fetch($0) }) { _ in
+            received += 1
+            if received == 4 { slots = 16 }
+            if received == 25 { slots = 4 }
+        }
+        let resizedPeak = await resizing.peak
+        precondition(received == ids.count && resizedPeak == 16)
         let cancelled = Transfers()
         let task = Task {
             await OfflineDownloads.run(ids, canStart: { _ in true },
