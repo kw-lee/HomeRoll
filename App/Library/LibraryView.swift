@@ -282,7 +282,7 @@ struct AllGrid: View {
                       guard i < items.count, case .asset(let a, _) = items[i] else { return }
                       zoomRect = rect
                       // noch nicht gesicherte iPhone-Fotos stehen hinter der Server-Zeitleiste
-                      let all = app.libraryCustomized ? (query.list ?? []) : timeline.allLoaded + timeline.localAssets.sorted { $0.date < $1.date }
+                      let all = app.libraryCustomized ? (query.list ?? []) : timeline.allLoaded + timeline.localAssets
                       app.open(all, at: all.firstIndex { $0.id == a.id } ?? 0, from: rect, owner: "library")
                   },
                   onToggle: { app.toggle($0) },
@@ -290,6 +290,7 @@ struct AllGrid: View {
                   menu: { a in AssetMenuUIKit.context(a, app: app, timeline: timeline) },
                   // nicht hinter der Einzelansicht oder in anderen Tabs weiterspielen (Akku, Leitung fürs Video vorn)
                   autoplay: app.autoplay && app.tab == .library && app.scale == .all && app.viewer == nil && app.memory == nil,
+                  alignNewest: !app.libraryCustomized,
                   showsScrollIndicator: true,
                   scrubLabel: { i in
                       guard i < items.count else { return nil }

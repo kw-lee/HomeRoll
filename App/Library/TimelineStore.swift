@@ -50,7 +50,8 @@ final class TimelineStore {
     @ObservationIgnored private var data: [String: BucketData] = [:]
     private(set) var loading = false
     var error: String?
-    @ObservationIgnored private var inFlight: Set<String> = []
+    @ObservationIgnored private var inFlight: [String: UUID] = [:]
+    @ObservationIgnored private var reloadID = UUID()
 
     /// Alle geladenen Objekte (älteste zuerst) und das Raster für „Alle“ – gebündelt neu gebaut, nicht je Monat.
     private(set) var allLoaded: [Asset] = []
@@ -68,9 +69,10 @@ final class TimelineStore {
     /// Neue iPhone-Fotos, die noch nicht auf dem Server sind (LocalPending) – stehen am Ende des Rasters „Alle“.
     /// Nicht in `allLoaded`: Sammlungen, Suche usw. arbeiten nur mit Server-Objekten.
     @ObservationIgnored private(set) var localAssets: [Asset] = []
+    @ObservationIgnored private var pendingLocal: [Asset] = []
     func setLocal(_ a: [Asset]) {
-        guard a != localAssets else { return }
-        localAssets = a
+        guard a != pendingLocal else { return }
+        pendingLocal = a
         scheduleRebuild()
     }
 
@@ -137,6 +139,9 @@ final class TimelineStore {
         // Erster Start: angezeigt wird schon dieses Konto → nur speichern, nicht neu aufbauen.
         if first { await reload(); return true }
         generation += 1
+        inFlight.removeAll()
+        restoring = false
+        pendingLocal = []; localAssets = []
         loadAllTask?.cancel(); loadAllTask = nil
         buckets = []; data = [:]; restored = false
         await rebuildNow()
@@ -180,30 +185,40 @@ final class TimelineStore {
                     cont.finish()
                 }
             }
+            var cached = 0
             for await (k, a, days) in stream {
                 guard let self, self.generation == gen else { return }
                 // Frisch vom Server Geholtes nie mit dem älteren Stand vom iPhone überschreiben
-                guard self.bucket(k).assets == nil else { continue }
+                guard let month = self.buckets.first(where: { $0.timeBucket == k }),
+                      self.bucket(k).assets == nil else { continue }
                 // Passt der Monat nicht zur Monatsliste, ist er veraltet oder gehört nicht zu diesem Konto → frisch holen
-                if let n = self.buckets.first(where: { $0.timeBucket == k })?.count, n != a.count {
+                if month.count != a.count {
                     self.forget(k); Task { await self.load(k) }; continue
                 }
+                cached += a.count
                 self.bucket(k).set(a, days: days)
                 self.showLaunchGridIfNeeded()
                 self.scheduleRebuild()
                 if self.bucket(k).missing > 0, refresh > 0 { refresh -= 1; Task { await self.load(k, force: true) } }
             }
-            self?.restoring = false
-            PerfLog.mark("aus dem iPhone-Speicher: \(self?.allLoaded.count ?? 0) Objekte")
+            guard let self, self.generation == gen else { return }
+            await self.rebuildNow()
+            guard self.generation == gen else { return }
+            self.restoring = false
+            PerfLog.mark("Cache restored: accepted=\(cached) published=\(self.allLoaded.count) cells=\(self.gridCells.count)")
             OfflineSync.shared.kick()
         }
     }
 
     func reload() async {
-        loading = true; defer { loading = false }
+        let request = UUID(), gen = generation
+        reloadID = request
+        loading = true
+        defer { if reloadID == request { loading = false } }
         await restore()
         do {
             let raw = try await ImmichClient.shared.bucketsData()
+            guard request == reloadID, gen == generation else { return }
             let b = try JSONDecoder().decode([TimeBucket].self, from: raw).sorted { $0.timeBucket < $1.timeBucket }
             let old = Dictionary(buckets.map { ($0.timeBucket, $0.count) }, uniquingKeysWith: { a, _ in a })
             if buckets != b { buckets = b }
@@ -216,33 +231,42 @@ final class TimelineStore {
                 }
             }
             data = data.filter { keep.contains($0.key) }
+            inFlight = inFlight.filter { keep.contains($0.key) }
             save(raw, to: cacheDir?.appendingPathComponent("buckets.json"))
             // Neu laden, was sich geändert haben kann: andere Anzahl, die 2 neuesten Monate, und einmal am Tag alles.
             // Auch gegen den tatsächlichen Inhalt prüfen (Server-Anzahl = gelieferte Objekte, nachgemessen):
             // ein Monat, der nicht zur Anzahl passt, ist veraltet oder gehört nicht zu diesem Konto.
             let daily = Date().timeIntervalSince(UserDefaults.standard.object(forKey: "timeline.full.\(user)") as? Date ?? .distantPast) > 86_400
             let newest = Set(b.suffix(2).map(\.timeBucket))
-            for t in b where data[t.timeBucket]?.assets != nil {
+            // A fast server may return the month list before disk decoding
+            // reaches the newest buckets. Refresh those even on a cache miss.
+            for t in b.reversed() where data[t.timeBucket]?.assets != nil || newest.contains(t.timeBucket) {
                 if daily || old[t.timeBucket] != t.count || data[t.timeBucket]?.assets?.count != t.count || newest.contains(t.timeBucket) {
-                    inFlight.remove(t.timeBucket); await load(t.timeBucket, force: true)
+                    await load(t.timeBucket, force: true)
+                    guard request == reloadID, gen == generation else { return }
                 }
             }
             if daily { UserDefaults.standard.set(Date(), forKey: "timeline.full.\(user)") }
             error = nil
             await rebuildNow()
+            guard request == reloadID, gen == generation else { return }
+            PerfLog.mark("Timeline refreshed: expected=\(totalCount) published=\(allLoaded.count) local=\(localAssets.count) cells=\(gridCells.count)")
             startWatcher()
             OfflineSync.shared.kick()
-        } catch { if buckets.isEmpty { self.error = error.localizedDescription } }
+        } catch { if request == reloadID, gen == generation, buckets.isEmpty { self.error = error.localizedDescription } }
     }
 
     func load(_ b: String, force: Bool = false) async {
+        guard buckets.contains(where: { $0.timeBucket == b }) else { return }
         bucket(b).touched = Date()
-        guard force || bucket(b).assets == nil, !inFlight.contains(b) else { return }
-        inFlight.insert(b); defer { inFlight.remove(b) }
+        guard force || bucket(b).assets == nil, inFlight[b] == nil else { return }
+        let request = UUID()
+        inFlight[b] = request
+        defer { if inFlight[b] == request { inFlight[b] = nil } }
         let gen = generation
         guard let d = try? await ImmichClient.shared.bucketData(b) else { return }
         let r = await Task.detached(priority: .userInitiated) { ImmichClient.decodeBucket(d).map { ($0, BucketData.group($0)) } }.value
-        guard let (a, days) = r, gen == generation else { return }
+        guard let (a, days) = r, gen == generation, inFlight[b] == request else { return }
         save(d, to: file(b))
         // Nur neue Vorschauen (thumbhash) → Kacheln melden sich selbst (.thumbChanged); das 80k-Raster nicht neu bauen
         if let old = bucket(b).assets, old == a { bucket(b).refreshMissing(); return }
@@ -275,7 +299,10 @@ final class TimelineStore {
     func loadAll() async {
         // läuft schon einer: mitwarten (ein abgebrochener alter nach Kontowechsel endet sofort → dann selbst laden)
         while let running = loadAllTask { await running.value; if loadAllTask == running { break } }
-        guard buckets.contains(where: { bucket($0.timeBucket).assets == nil }) else { return }
+        guard buckets.contains(where: { bucket($0.timeBucket).assets == nil }) else {
+            if builtRevision != contentRevision { await rebuildNow() }
+            return
+        }
         let gen = generation
         let task = Task { @MainActor in
             let t = Date(); defer { PerfLog.mark(String(format: "Alles geladen in %.1f s, %d Objekte", Date().timeIntervalSince(t), allLoaded.count)) }
@@ -289,7 +316,7 @@ final class TimelineStore {
                 }
             }
             // Monate, die schon jemand anderes lädt (Raster), hat load() übersprungen → kurz auf sie warten
-            for _ in 0..<200 where gen == generation && buckets.contains(where: { bucket($0.timeBucket).assets == nil && inFlight.contains($0.timeBucket) }) {
+            for _ in 0..<200 where gen == generation && buckets.contains(where: { bucket($0.timeBucket).assets == nil && inFlight[$0.timeBucket] != nil }) {
                 try? await Task.sleep(for: .milliseconds(50))
             }
             if gen == generation { await rebuildNow() }
@@ -310,7 +337,7 @@ final class TimelineStore {
     // Stop at the first missing month so an older month cannot appear first.
     // PhotoGrid preserves the distance from the bottom as older months arrive.
     private func showLaunchGridIfNeeded() {
-        guard gridCells.isEmpty, localAssets.isEmpty else { return }
+        guard gridCells.isEmpty, pendingLocal.isEmpty else { return }
         var months: [TimeBucket] = []
         var lists: [[Asset]?] = []
         var remaining = 512
@@ -323,15 +350,12 @@ final class TimelineStore {
             if remaining == 0 { break }
         }
         guard remaining < 512 else { return }
-        let (all, cells, index) = Self.build(months.reversed(), lists.reversed())
+        let snapshot = TimelineSnapshot(months.reversed(), lists.reversed())
         // Warm the first few screens from disk without blocking the grid
         // or requesting anything from the server.
-        warmLaunchThumbnails(all.suffix(64).reversed().map(\.id))
-        allLoaded = all
-        gridIndex = index
-        gridCells = cells
-        version += 1
-        PerfLog.mark("Startraster bereit: \(cells.count) Objekte")
+        warmLaunchThumbnails(snapshot.server.suffix(64).reversed().map(\.id))
+        publish(snapshot)
+        PerfLog.mark("Startraster bereit: \(snapshot.cells.count) Objekte")
     }
 
     private func warmLaunchThumbnails(_ ids: [String]) {
@@ -365,35 +389,33 @@ final class TimelineStore {
             await prev?.value
             guard builtRevision != contentRevision else { return }
             let rev = contentRevision, gen = generation
-            let bs = buckets, lists = bs.map { data[$0.timeBucket]?.assets }, local = localAssets
-            let (all, cells, idx) = await Task.detached(priority: .userInitiated) { Self.build(bs, lists, local) }.value
+            let bs = buckets, lists = bs.map { data[$0.timeBucket]?.assets }
+            let pending = pendingLocal
+            var links: [String: [String]] = [:]
+            for asset in pending {
+                guard let id = asset.localIdentifier else { continue }
+                let engine = BackupEngine.shared
+                links[asset.id] = [engine.remoteID(forLocal: id), engine.editedID(forLocal: id)].compactMap { $0 }
+            }
+            let snapshot = await Task.detached(priority: .userInitiated) { [links] in
+                TimelineSnapshot(bs, lists, pending: pending, counterparts: links)
+            }.value
             guard gen == generation else { return }
-            allLoaded = all; gridCells = cells; gridIndex = idx
+            publish(snapshot)
             builtRevision = rev
-            version += 1
-            if !localAssets.isEmpty { LocalPending.shared.refresh() }
+            PerfLog.mark("Grid: " + snapshot.counts)
+            if !pending.isEmpty { LocalPending.shared.refresh() }
         }
         rebuildChain = t
         await t.value
     }
 
-    private nonisolated static func build(_ bs: [TimeBucket], _ lists: [[Asset]?], _ local: [Asset] = []) -> ([Asset], [GridItemRef], [String: Int]) {
-        let total = zip(bs, lists).reduce(0) { $0 + ($1.1?.count ?? $1.0.count) }
-        var all: [Asset] = []; all.reserveCapacity(total)
-        var cells: [GridItemRef] = []; cells.reserveCapacity(total)
-        for (b, list) in zip(bs, lists) {
-            if let list {
-                all += list
-                cells += list.map { .asset($0, bucket: b.timeBucket) }
-            } else {
-                cells += (0..<b.count).map { .placeholder(bucket: b.timeBucket, index: $0) }
-            }
-        }
-        // iPhone-Fotos ohne Server-Gegenstück: die neuesten Aufnahmen → ganz unten wie in Fotos
-        cells += local.sorted { $0.date < $1.date }.map { .asset($0, bucket: "local") }
-        var idx: [String: Int] = [:]; idx.reserveCapacity(cells.count)
-        for (i, c) in cells.enumerated() { idx[c.id] = i }
-        return (all, cells, idx)
+    private func publish(_ snapshot: TimelineSnapshot) {
+        allLoaded = snapshot.server
+        localAssets = snapshot.local
+        gridCells = snapshot.cells
+        gridIndex = snapshot.index
+        version += 1
     }
 
     /// Änderungen aus der App: Monat im Speicher verwerfen, damit der nächste Start ihn frisch holt.
@@ -418,6 +440,9 @@ final class TimelineStore {
         if let d = cacheDir { try? FileManager.default.removeItem(at: d) }
         user = ""; UserDefaults.standard.removeObject(forKey: "timeline.user")
         generation += 1
+        inFlight.removeAll()
+        restoring = false
+        pendingLocal = []; localAssets = []
         loadAllTask?.cancel(); loadAllTask = nil
         buckets = []; data = [:]; restored = false
         allLoaded = []; gridCells = []; gridIndex = [:]; version += 1

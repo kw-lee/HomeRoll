@@ -26,13 +26,15 @@ struct LaunchBenchmark: App {
             PhotoGrid(items: timeline.gridCells, columns: 5, topInset: 0, controller: controller,
                       fit: false, selection: nil, highlight: nil, me: "benchmark",
                       onTop: { _ in }, onShow: { _ in }, onColumns: { _ in },
-                      onOpen: { _, _ in }, onToggle: { _ in }, onSelect: { _ in }, menu: { _ in UIMenu() })
+                      onOpen: { _, _ in }, onToggle: { _ in }, onSelect: { _ in }, menu: { _ in UIMenu() },
+                      alignNewest: true)
                 .task {
                     do {
                         let result: String
                         if CommandLine.arguments.contains("--seed") {
+                            try verifyTimeline()
                             try seed()
-                            result = "seeded"
+                            result = "seeded; timeline checks passed"
                         } else {
                             result = try await measure()
                         }
@@ -117,6 +119,10 @@ struct LaunchBenchmark: App {
                 if timeline.allLoaded.count == 220_000 { restored = elapsed }
             }
             getrusage(RUSAGE_SELF, &usage)
+            guard timeline.gridCells.count == 220_000, timeline.gridIndex.count == 220_000,
+                  timeline.allLoaded.enumerated().allSatisfy({ i, asset in
+                      asset.id == "bench-\(i)" && timeline.gridIndex[asset.id] == i && timeline.gridCells[i].id == asset.id
+                  }) else { return "error: inconsistent restored grid" }
             return sweep + " restored_ms=\(restored) final_peak_rss_bytes=\(usage.ru_maxrss)"
         }
         return "error: timeout first=\(first) full=\(full) seen=\(seen.count)"

@@ -42,3 +42,28 @@ is the first observed complete list, including batched rebuild delays.
 final_peak_rss_bytes is sampled after both traversal and full restoration.
 Run `tools/test-wall-clock.sh` to check timestamp parsing against the previous
 formatter on macOS before comparing benchmark runs.
+
+## Timeline consistency
+
+The seed run checks the actual UIKit grid at 3, 5 and dense column counts.
+It compares column positions of the newest row at 512, 220,022, 220,023
+and 231,167 entries. In the unfiltered library, a partial row belongs at
+the oldest end of a multi-row grid. Collections keep their original layout.
+The seed run also checks monthly duplicates, originals and edited uploads
+that overlap local items, date ties and missing months. Each measured launch
+checks all 220,000 ordered IDs against the viewer list and grid index after
+the timing samples have been taken.
+
+For a device run, compare these lines in the performance log after reopening
+the app and after returning from the background. They contain counts only.
+
+- `Library stats` reports Immich's photo/video totals and the timeline
+  bucket sum. Stacks and partner sharing can give these different scopes.
+- `Cache restored` records assets accepted from disk and the published list
+  after a rebuild. A concurrent server response can replace cached data.
+- `Grid` reports the expected bucket sum, unique server assets, duplicate
+  IDs skipped, reserved slots for unloaded months, displayed local items,
+  suppressed local overlaps and total grid cells. For each snapshot,
+  `cells = server + placeholders + local`.
+- `Timeline refreshed` records the published counts after a server refresh.
+  Missing months can still be filled on demand.

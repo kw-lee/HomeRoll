@@ -79,6 +79,10 @@ final class GridLayout: UICollectionViewLayout {
     /// Tatsächliche Spalten: auf breiten Bildschirmen (iPad, Querformat) mehr, damit Kacheln etwa iPhone-groß
     /// bleiben (GitHub #47) – 3 Spalten ≈ 130 pt pro Kachel. 1 Spalte bleibt 1 Foto in voller Breite.
     private(set) var cols = 3
+    // Keep recent photos in their columns as older months arrive. Only the
+    // first row can be partial. No synthetic items enter the data source.
+    var alignNewest = false
+    private var leading = 0
     static func effective(_ columns: Int, width: CGFloat) -> Int {
         guard columns > 1, width > 500 else { return columns }
         return max(columns, Int((CGFloat(columns) * width / 430).rounded()))
@@ -98,6 +102,7 @@ final class GridLayout: UICollectionViewLayout {
         width = cv.bounds.width
         scale = cv.traitCollection.displayScale > 0 ? cv.traitCollection.displayScale : 3
         cols = Self.effective(columns, width: width)
+        leading = alignNewest && n > cols ? (cols - n % cols) % cols : 0
         let c = CGFloat(cols)
         // Kacheln füllen die Breite exakt (kein Restspalt rechts), Kanten auf ganze Pixel
         xs = (0..<cols).map { k in
@@ -114,14 +119,14 @@ final class GridLayout: UICollectionViewLayout {
     }
 
     override var collectionViewContentSize: CGSize {
-        let h = columns == 1 ? (tops.last ?? 0) : CGFloat((n + cols - 1) / cols) * pitch
+        let h = columns == 1 ? (tops.last ?? 0) : CGFloat((leading + n + cols - 1) / cols) * pitch
         return CGSize(width: width, height: max(0, h - spacing))
     }
 
     private func frame(_ i: Int) -> CGRect {
         if columns == 1, i + 1 < tops.count { return CGRect(x: 0, y: tops[i], width: width, height: tops[i + 1] - tops[i] - spacing) }
-        let (x, w) = xs.isEmpty ? (0, width) : xs[i % cols]
-        return CGRect(x: x, y: CGFloat(i / cols) * pitch, width: w, height: pitch - spacing)
+        let (x, w) = xs.isEmpty ? (0, width) : xs[(leading + i) % cols]
+        return CGRect(x: x, y: CGFloat((leading + i) / cols) * pitch, width: w, height: pitch - spacing)
     }
 
     private func attributes(_ i: Int) -> UICollectionViewLayoutAttributes {
@@ -143,7 +148,7 @@ final class GridLayout: UICollectionViewLayout {
             range = lo...last
         } else {
             let first = max(0, Int(rect.minY / pitch)), lastRow = max(0, Int(rect.maxY / pitch))
-            let lo = first * cols, hi = min(n - 1, (lastRow + 1) * cols - 1)
+            let lo = max(0, first * cols - leading), hi = min(n - 1, (lastRow + 1) * cols - 1 - leading)
             guard lo <= hi else { return [] }
             range = lo...hi
         }
@@ -408,6 +413,7 @@ struct PhotoGrid: UIViewRepresentable {
     var autoplay = true
     /// Neueste oben (Sammlungen): beim Öffnen oben statt beim Neuesten unten beginnen
     var startAtTop = false
+    var alignNewest = false
     /// Normale iOS-Scrollleiste: lässt sich greifen und ziehen → schnell durch große Mediatheken (Idee: Fork vands2013)
     var showsScrollIndicator = false
     /// Schneller Rollbalken mit Datumsblase (ersetzt die iOS-Leiste): Text für das oberste sichtbare Objekt
@@ -448,6 +454,7 @@ struct PhotoGrid: UIViewRepresentable {
             c.scrubber = s
         }
         c.columns = columns; layout.columns = columns
+        layout.alignNewest = alignNewest
         layout.ratio = { [weak c] i in
             guard let c, i < c.parent.items.count, case .asset(let a, _) = c.parent.items[i] else { return 1 }
             return a.ratio
@@ -490,11 +497,20 @@ struct PhotoGrid: UIViewRepresentable {
             v.contentInset = UIEdgeInsets(top: topInset, left: 0, bottom: bottom, right: 0)
             v.verticalScrollIndicatorInsets = v.contentInset
         }
-        let sameIDs = old.items.count == items.count && old.items.first?.id == items.first?.id && old.items.last?.id == items.last?.id
+        // Equal endpoints do not imply equal contents. An interior placeholder
+        // becoming an asset needs a different cell class, including in dense mode.
+        let sameIDs = old.items.count == items.count && old.items.first?.id == items.first?.id
+            && old.items.last?.id == items.last?.id && v.indexPathsForVisibleItems.allSatisfy {
+                $0.item < items.count && old.items[$0.item].id == items[$0.item].id
+            }
+        if old.alignNewest != alignNewest {
+            c.layout?.alignNewest = alignNewest
+            c.layout?.invalidateLayout()
+        }
         if columns != c.columns {
             // von außen geändert (Menü „Vergrößern/Verkleinern“) – ohne Fingerposition: Mitte halten
             c.apply(columns: columns, anchorIndex: c.centerIndex(), anchorY: v.bounds.height / 2)
-        } else if !sameIDs || old.fit != fit {
+        } else if !sameIDs || old.fit != fit || old.alignNewest != alignNewest {
             // Abstand zum Ende halten (man schaut meist auf das Neueste unten); Neueste oben: Position oben halten
             let fromBottom = v.contentSize.height - v.contentOffset.y
             v.reloadData()

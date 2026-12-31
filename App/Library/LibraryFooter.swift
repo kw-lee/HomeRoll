@@ -27,7 +27,12 @@ struct LibraryFooter: View {
         .task(id: refresh) {
             // beim Start ist das Netz manchmal noch nicht da → wiederholen, bis der Server antwortet
             while !Task.isCancelled {
-                if let s = await ImmichClient.shared.statistics() { stats = s; return }
+                if let s = await ImmichClient.shared.statistics() {
+                    guard !Task.isCancelled else { return }
+                    PerfLog.mark("Library stats: photos=\(s.images) videos=\(s.videos) timeline=\(refresh)")
+                    stats = s
+                    return
+                }
                 try? await Task.sleep(for: .seconds(stats == nil ? 3 : 30))
             }
         }
