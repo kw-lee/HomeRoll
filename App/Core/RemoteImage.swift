@@ -256,11 +256,19 @@ final class ImageCache: @unchecked Sendable {
     }
 
     /// Hintergrund-Füllung des Offline-Speichers: nur laden und ablegen, nicht dekodieren.
-    func fetchToStore(_ id: String, _ k: OfflineStore.Kind) async {
-        guard !OfflineStore.shared.has(k, id),
-              let url = ImmichClient.shared.thumbnailURL(id, k == .thumbnail ? .thumbnail : .preview),
-              let data = try? await ImmichClient.shared.data(url) else { return }
-        OfflineStore.shared.store(k, id, data)
+    func fetchToStore(_ id: String, _ k: OfflineStore.Kind) async -> OfflineDownloads.Outcome {
+        let store = OfflineStore.shared
+        guard !Task.isCancelled, !store.has(k, id), let hash = hash(id) else { return .skipped }
+        let start = ProcessInfo.processInfo.systemUptime
+        guard let url = ImmichClient.shared.thumbnailURL(id, k == .thumbnail ? .thumbnail : .preview),
+              let data = try? await ImmichClient.shared.data(url) else {
+            return Task.isCancelled ? .skipped : .failed
+        }
+        let received = ProcessInfo.processInfo.systemUptime
+        guard !Task.isCancelled, self.hash(id) == hash, !store.has(k, id) else { return .skipped }
+        guard store.store(k, id, data) else { return .failed }
+        return .saved(bytes: data.count, request: received - start,
+                      write: ProcessInfo.processInfo.systemUptime - received)
     }
 }
 

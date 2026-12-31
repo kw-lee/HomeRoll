@@ -118,6 +118,7 @@ struct BackupView: View {
 /// Vorschauen dauerhaft auf dem iPhone (Mediathek ohne Internet durchblättern).
 private struct OfflineSection: View {
     @State private var sync = OfflineSync.shared
+    @State private var bytesPerSecond = 0
     @State private var confirmClear = false
 
     var body: some View {
@@ -131,7 +132,13 @@ private struct OfflineSection: View {
                 Text("2 GB").tag(2); Text("10 GB").tag(10); Text("30 GB").tag(30); Text(String(localized: "Alle")).tag(0)
             }
             if sync.running {
-                HStack { ProgressView(); Text(String(localized: "\(sync.note) werden geladen …")).foregroundStyle(.secondary) }
+                HStack {
+                    ProgressView()
+                    Text(String(localized: "\(sync.note) werden geladen …")).foregroundStyle(.secondary)
+                    Spacer()
+                    Text(verbatim: ByteCountFormatter.string(fromByteCount: Int64(bytesPerSecond), countStyle: .file) + "/s")
+                        .monospacedDigit()
+                }
             } else if !sync.note.isEmpty {
                 Text(sync.note).foregroundStyle(.orange)
             }
@@ -143,7 +150,17 @@ private struct OfflineSection: View {
             Button(String(localized: "Löschen"), role: .destructive) { sync.stop(); OfflineStore.shared.clear(); sync.refreshStats() }
         } message: { Text(String(localized: "Auf dem Server bleibt alles. Die Vorschauen werden danach im WLAN neu geladen.")) }
         .task {
-            while !Task.isCancelled { sync.refreshStats(); try? await Task.sleep(for: .seconds(2)) }
+            var previous = sync.savedBytes
+            var start = ProcessInfo.processInfo.systemUptime
+            sync.refreshStats()
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(2)) } catch { break }
+                let now = ProcessInfo.processInfo.systemUptime
+                bytesPerSecond = Int(Double(sync.savedBytes - previous) / max(0.001, now - start))
+                previous = sync.savedBytes
+                start = now
+                sync.refreshStats()
+            }
         }
     }
 

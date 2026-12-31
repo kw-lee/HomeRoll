@@ -15,6 +15,8 @@ final class OfflineStore: @unchecked Sendable {
     private var keys: [Kind: [String: String]] = [:]     // id → Dateiname
     private var sizes: [Kind: Int] = [:]
     private(set) var ready = false
+    private var trackedIDs = Set<String>()
+    private var trackedCounts: [Kind: Int] = [:]
 
     init() {
         root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("offline")
@@ -39,7 +41,10 @@ final class OfflineStore: @unchecked Sendable {
             }
             k[kind] = map; s[kind] = total
         }
-        lock.lock(); keys = k; sizes = s; ready = true; lock.unlock()
+        lock.withLock {
+            keys = k; sizes = s; ready = true
+            recount()
+        }
         Task { @MainActor in OfflineSync.shared.kick() }
     }
 
@@ -69,14 +74,16 @@ final class OfflineStore: @unchecked Sendable {
         return try? Data(contentsOf: u)
     }
 
-    func store(_ kind: Kind, _ id: String, _ d: Data) {
-        guard let n = name(id) else { return }
+    @discardableResult
+    func store(_ kind: Kind, _ id: String, _ d: Data) -> Bool {
+        guard let n = name(id) else { return false }
         let u = url(kind, n)
         lock.lock(); let oldName = keys[kind]?[id]; lock.unlock()
         let oldSize = oldName.flatMap { (try? url(kind, $0).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 } ?? 0
         try? FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
-        guard (try? d.write(to: u, options: .atomic)) != nil else { return }
+        guard (try? d.write(to: u, options: .atomic)) != nil else { return false }
         lock.lock()
+        if keys[kind]?[id] == nil && trackedIDs.contains(id) { trackedCounts[kind, default: 0] += 1 }
         keys[kind, default: [:]][id] = n
         sizes[kind, default: 0] += d.count - oldSize
         lock.unlock()
@@ -84,15 +91,26 @@ final class OfflineStore: @unchecked Sendable {
             let ou = url(kind, oldName)
             try? FileManager.default.removeItem(at: ou)
         }
+        return true
     }
 
     func count(_ kind: Kind) -> Int { lock.lock(); defer { lock.unlock() }; return keys[kind]?.count ?? 0 }
-    /// Nur Vorschauen von Objekten, die noch in der Mediathek sind (gelöschte/fremde zählen nicht mit – sonst
-    /// stand dort „89 760 von 56 885“, GitHub #51)
-    func count(_ kind: Kind, among ids: Set<String>) -> Int {
-        lock.lock(); defer { lock.unlock() }
-        return keys[kind]?.keys.reduce(0) { ids.contains($1) ? $0 + 1 : $0 } ?? 0
+    // Count only assets in the current library. Rebuild once per timeline revision,
+    // then maintain the counters during writes and eviction instead of scanning on each poll.
+    func track(_ ids: Set<String>) {
+        lock.withLock {
+            trackedIDs = ids
+            recount()
+        }
     }
+    private func recount() {
+        trackedCounts = [:]
+        guard !trackedIDs.isEmpty else { return }
+        for kind in Kind.allCases {
+            trackedCounts[kind] = keys[kind]?.keys.reduce(0) { trackedIDs.contains($1) ? $0 + 1 : $0 }
+        }
+    }
+    func trackedCount(_ kind: Kind) -> Int { lock.withLock { trackedCounts[kind] ?? 0 } }
     func bytes(_ kind: Kind) -> Int { lock.lock(); defer { lock.unlock() }; return sizes[kind] ?? 0 }
 
     /// Große Vorschauen über der Grenze: die am längsten nicht angesehenen zuerst löschen.
@@ -110,7 +128,14 @@ final class OfflineStore: @unchecked Sendable {
         for (u, _, s) in files.sorted(by: { $0.1 < $1.1 }) where total > limit {
             try? FileManager.default.removeItem(at: u); total -= s
             let name = u.lastPathComponent
-            if let us = name.firstIndex(of: "_") { lock.lock(); keys[kind]?[String(name[..<us])] = nil; lock.unlock() }
+            if let us = name.firstIndex(of: "_") {
+                let id = String(name[..<us])
+                lock.withLock {
+                    guard keys[kind]?[id] == name else { return }
+                    keys[kind]?[id] = nil
+                    if trackedIDs.contains(id) { trackedCounts[kind, default: 0] -= 1 }
+                }
+            }
         }
         lock.lock(); sizes[kind] = total; lock.unlock()
     }
@@ -121,7 +146,7 @@ final class OfflineStore: @unchecked Sendable {
             try? FileManager.default.removeItem(at: d)
             try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         }
-        lock.lock(); keys = [:]; sizes = [:]; lock.unlock()
+        lock.withLock { keys = [:]; sizes = [:]; trackedCounts = [:] }
     }
 }
 
@@ -166,7 +191,10 @@ final class Connectivity {
 final class OfflineSync {
     static let shared = OfflineSync()
     var enabled = UserDefaults.standard.object(forKey: "offline.enabled") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(enabled, forKey: "offline.enabled"); kick() }
+        didSet {
+            UserDefaults.standard.set(enabled, forKey: "offline.enabled")
+            if enabled { kick() } else { stop() }
+        }
     }
     /// Für Nicht-MainActor-Code (Bild-Cache): Offline-Speicher eingeschaltet?
     nonisolated static var enabledFlag: Bool { UserDefaults.standard.object(forKey: "offline.enabled") as? Bool ?? true }
@@ -185,7 +213,12 @@ final class OfflineSync {
     private(set) var thumbBytes = 0
     private(set) var previewBytes = 0
     private(set) var total = 0
-    @ObservationIgnored weak var timeline: TimelineStore?
+    @ObservationIgnored weak var timeline: TimelineStore? {
+        didSet { if oldValue !== timeline { trackedVersion = nil } }
+    }
+    @ObservationIgnored private var trackedVersion: Int?
+    @ObservationIgnored private(set) var savedBytes = 0
+    @ObservationIgnored private var runID = 0
     @ObservationIgnored private var task: Task<Void, Never>?
     /// iPhone muss mindestens so viel frei behalten
     static let minFree: Int64 = 10 << 30
@@ -193,20 +226,31 @@ final class OfflineSync {
     func refreshStats() {
         let s = OfflineStore.shared
         let all = timeline?.allLoaded ?? []
-        if all.count != idSet.count { idSet = Set(all.map(\.id)) }
-        thumbs = s.count(.thumbnail, among: idSet); previews = s.count(.preview, among: idSet)
+        if trackedVersion != timeline?.version {
+            s.track(Set(all.map(\.id)))
+            trackedVersion = timeline?.version
+        }
+        thumbs = s.trackedCount(.thumbnail); previews = s.trackedCount(.preview)
         thumbBytes = s.bytes(.thumbnail); previewBytes = s.bytes(.preview)
         total = all.count
     }
-    @ObservationIgnored private var idSet: Set<String> = []
 
     /// Bei Bedarf starten (WLAN da, eingeschaltet, Zeitleiste geladen); stoppt selbst ohne WLAN.
     func kick() {
         guard enabled, Connectivity.shared.onWiFi, !Connectivity.shared.serverOffline, task == nil,
               let t = timeline, !t.allLoaded.isEmpty, !t.restoring, OfflineStore.shared.ready else { return }
-        task = Task { await run(t); task = nil; running = false }
+        let current = runID
+        task = Task {
+            guard !Task.isCancelled else { return }
+            await run(t)
+            guard current == runID else { return }
+            task = nil; running = false
+        }
     }
-    func stop() { task?.cancel(); task = nil; running = false }
+    func stop() {
+        runID += 1
+        task?.cancel(); task = nil; running = false; note = ""
+    }
 
     private func freeSpace() -> Int64 {
         let u = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -222,34 +266,53 @@ final class OfflineSync {
     private func run(_ t: TimelineStore) async {
         running = true
         await t.loadAll()                     // Offline braucht die ganze Zeitleiste, nicht nur Angesehenes
+        guard !Task.isCancelled, enabled else { return }
         let s = OfflineStore.shared
         // Neueste zuerst – das schaut man am häufigsten an
         let all = t.allLoaded.reversed().map(\.id)
         for kind in OfflineStore.Kind.allCases {
-            // 80 000 Prüfungen im Hintergrund (auf dem Hauptthread ≈ 1 s Hänger)
+            guard !Task.isCancelled, enabled else { return }
+            if kind == .preview, previewLimitGB != 0 {
+                let limit = max(0, previewLimitGB) << 30
+                if s.bytes(kind) >= limit { s.evict(kind, limit: limit); continue }
+            }
             let todo = await Task.detached(priority: .utility) {
                 all.filter { ImageCache.shared.hash($0) != nil && !s.has(kind, $0) }
             }.value
-            // „Keine“ große Vorschauen: nur die kleinen fürs Raster behalten (GitHub #51)
-            if kind == .preview, previewLimitGB < 0 { s.evict(.preview, limit: 0); refreshStats(); continue }
-            if kind == .preview {
-                let limit = previewLimitGB == 0 ? Int.max : previewLimitGB << 30
-                if s.bytes(.preview) >= limit { s.evict(.preview, limit: limit); refreshStats(); continue }
-            }
+            guard !Task.isCancelled else { return }
+            guard !todo.isEmpty else { continue }
             note = kind == .thumbnail ? String(localized: "Kleine Vorschauen") : String(localized: "Große Vorschauen")
-            var i = 0
-            while i < todo.count {
-                while Date() < busyUntil, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(300)) }
-                if Task.isCancelled || !enabled || !Connectivity.shared.onWiFi || Connectivity.shared.serverOffline { note = ""; return }
-                if freeSpace() < Self.minFree { note = String(localized: "iPhone-Speicher fast voll – pausiert"); return }
-                if kind == .preview, previewLimitGB > 0, s.bytes(.preview) >= previewLimitGB << 30 { break }
-                let batch = Array(todo[i..<min(todo.count, i + 8)]); i += batch.count
-                await withTaskGroup(of: Void.self) { g in
-                    for id in batch { g.addTask { await ImageCache.shared.fetchToStore(id, kind) } }
+            var metrics = OfflineDownloads.Metrics()
+            var lowSpace = false
+            await OfflineDownloads.run(todo) { index in
+                while Date() < busyUntil, !Task.isCancelled, enabled,
+                      Connectivity.shared.onWiFi, !Connectivity.shared.serverOffline {
+                    try? await Task.sleep(for: .milliseconds(300))
                 }
-                if i % 200 < 8 { refreshStats() }
+                guard !Task.isCancelled, enabled, Connectivity.shared.onWiFi,
+                      !Connectivity.shared.serverOffline else { return false }
+                if kind == .preview, previewLimitGB != 0, s.bytes(kind) >= max(0, previewLimitGB) << 30 { return false }
+                // Keep the original disk-space check frequency without waiting for a batch.
+                if index % OfflineDownloads.limit == 0, freeSpace() < Self.minFree {
+                    lowSpace = true
+                    return false
+                }
+                return true
+            } fetch: { id in
+                await ImageCache.shared.fetchToStore(id, kind)
+            } completed: { outcome in
+                guard !Task.isCancelled else { return }
+                if case let .saved(bytes, _, _) = outcome { savedBytes += bytes }
+                metrics.record(outcome)
+                if let report = metrics.report() { PerfLog.mark("Offline \(kind.rawValue): \(report)") }
             }
-            refreshStats()
+            guard !Task.isCancelled else { return }
+            if let report = metrics.report(force: true) { PerfLog.mark("Offline \(kind.rawValue): \(report)") }
+            if lowSpace { note = String(localized: "iPhone-Speicher fast voll – pausiert"); return }
+            guard enabled, Connectivity.shared.onWiFi, !Connectivity.shared.serverOffline else { note = ""; return }
+            if kind == .preview, previewLimitGB != 0 {
+                s.evict(kind, limit: max(0, previewLimitGB) << 30)
+            }
         }
         note = ""
     }
