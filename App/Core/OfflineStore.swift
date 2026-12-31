@@ -291,7 +291,7 @@ final class OfflineSync {
             note = kind == .thumbnail ? String(localized: "Kleine Vorschauen") : String(localized: "Große Vorschauen")
             var metrics = OfflineDownloads.Metrics()
             let network = OfflineNetworkMetrics()
-            var controller = OfflineDownloads.Controller(mode: downloadMode)
+            var controller = OfflineDownloads.Controller(mode: downloadMode, thumbnail: kind == .thumbnail)
             var completed = 0
             var lastUpdate = ProcessInfo.processInfo.systemUptime
             remainingSeconds = nil
@@ -307,7 +307,7 @@ final class OfflineSync {
                 guard !Task.isCancelled, enabled, Connectivity.shared.onWiFi,
                       !Connectivity.shared.serverOffline else { return false }
                 if paused {
-                    controller = OfflineDownloads.Controller(mode: downloadMode)
+                    controller = OfflineDownloads.Controller(mode: downloadMode, thumbnail: kind == .thumbnail)
                     downloadLimit = controller.limit
                 }
                 if kind == .preview, previewLimitGB != 0, s.bytes(kind) >= max(0, previewLimitGB) << 30 { return false }
@@ -325,7 +325,7 @@ final class OfflineSync {
                 let now = ProcessInfo.processInfo.systemUptime
                 let previous = controller.limit
                 if controller.mode != downloadMode {
-                    controller = OfflineDownloads.Controller(mode: downloadMode, now: now)
+                    controller = OfflineDownloads.Controller(mode: downloadMode, thumbnail: kind == .thumbnail, now: now)
                 }
                 controller.record(outcome, now: now)
                 completed += 1

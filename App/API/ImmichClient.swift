@@ -48,7 +48,7 @@ final class ImmichClient: NSObject, URLSessionDelegate, @unchecked Sendable {
         cfg.timeoutIntervalForRequest = 30
         session = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
         // Isolate the bulk transfer connection pool from interactive API and viewer requests.
-        cfg.httpMaximumConnectionsPerHost = OfflineDownloads.levels.max() ?? OfflineDownloads.initial
+        cfg.httpMaximumConnectionsPerHost = OfflineDownloads.thumbnailLevels.max() ?? OfflineDownloads.initial
         offlineSession = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
         // Der Schlüsselbund überlebt das Löschen der App, die Einstellungen nicht: Token ohne gültigen gespeicherten
         // Server stammen aus einer früheren Installation (oder 1.0.1 hat Eingaben zu früh gespeichert) → nicht nutzen,

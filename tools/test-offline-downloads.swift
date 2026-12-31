@@ -52,6 +52,25 @@ struct OfflineDownloadTests {
         var fast = OfflineDownloads.Controller(now: 0)
         for i in 1...6 { window(&fast, Double(i * 5), 40 * i) }
         precondition(fast.limit == 32)
+        var thumbnails = OfflineDownloads.Controller(thumbnail: true, now: 0)
+        for (i, expected) in [12, 16, 24, 32, 48, 64, 64].enumerated() {
+            window(&thumbnails, Double((i + 1) * 5), 40 * (i + 1))
+            precondition(thumbnails.limit == expected)
+        }
+        var plateau = OfflineDownloads.Controller(thumbnail: true, now: 0)
+        for i in 1...5 { window(&plateau, Double(i * 5), i * 40) }
+        precondition(plateau.limit == 48)
+        var slow = plateau
+        window(&slow, 30, 240, request: 0.7)
+        precondition(slow.limit == 32)
+        var probe = plateau
+        window(&probe, 30, 240)
+        precondition(probe.limit == 64)
+        window(&probe, 35, 250)
+        precondition(probe.limit == 48)
+        window(&plateau, 30, 215)
+        precondition(plateau.limit == 32)
+        print("Thumbnail probes at 48 and 64, rollback below 8% gain, and preview cap at 32 passed")
         var fixed = OfflineDownloads.Controller(mode: 16, now: 0)
         window(&fixed, 5, 40, failures: 25)
         precondition(fixed.limit == 16)
