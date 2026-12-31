@@ -318,11 +318,35 @@ final class TimelineStore {
         }
         guard remaining < 512 else { return }
         let (all, cells, index) = Self.build(months.reversed(), lists.reversed())
+        // Nur die ersten Bildschirmseiten lokal vorbereiten. Das Raster
+        // wartet nicht darauf, und es werden keine Serveranfragen ausgelöst.
+        warmLaunchThumbnails(all.suffix(64).reversed().map(\.id))
         allLoaded = all
         gridIndex = index
         gridCells = cells
         version += 1
         PerfLog.mark("Startraster bereit: \(cells.count) Objekte")
+    }
+
+    private func warmLaunchThumbnails(_ ids: [String]) {
+        let gen = generation
+        for offset in 0..<min(3, ids.count) {
+            Task { @MainActor [weak self] in
+                let cache = ImageCache.shared
+                for i in stride(from: offset, to: ids.count, by: 3) {
+                    guard self?.generation == gen else { return }
+                    let id = ids[i], key = "\(id)-thumbnail"
+                    guard cache.get(key) == nil, let hash = cache.hash(id) else { continue }
+                    let image = await Task.detached(priority: .userInitiated) {
+                        OfflineStore.shared.data(.thumbnail, id).flatMap(ImageCache.decode)
+                    }.value
+                    guard self?.generation == gen else { return }
+                    if let image, cache.hash(id) == hash, cache.get(key) == nil {
+                        cache.set(key, image)
+                    }
+                }
+            }
+        }
     }
 
     /// Höchstens alle 0,8 s neu bündeln, solange noch Monate eintreffen.

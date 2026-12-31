@@ -60,7 +60,10 @@ final class OfflineStore: @unchecked Sendable {
     }
 
     func data(_ kind: Kind, _ id: String) -> Data? {
-        guard has(kind, id), let n = name(id) else { return nil }
+        // Beim Start ist der Index noch unvollständig. Der aktuelle Hash
+        // bestimmt den Dateinamen bereits eindeutig, auch während scan().
+        guard let n = name(id) else { return nil }
+        guard lock.withLock({ !ready || keys[kind]?[id] == n }) else { return nil }
         let u = url(kind, n)
         if kind == .preview { try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: u.path) }   // für „älteste zuerst löschen“
         return try? Data(contentsOf: u)

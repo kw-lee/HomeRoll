@@ -309,22 +309,20 @@ final class AssetCell: UICollectionViewCell {
         accessibilityTraits = selected == true ? [.image, .selected] : .image
     }
 
-    /// Speicher → unscharfes Sofortbild (thumbhash) → iPhone/Server; neu auch nach `.thumbChanged`.
+    /// Speicher → iPhone/Server ohne Überblendung; neu auch nach `.thumbChanged`.
     func loadImage() {
         task?.cancel()
         let c = ImageCache.shared, want = id, size = size
         if let i = c.get("\(want)-\(size.rawValue)") { image.image = i; return }
-        image.image = (size != .thumbnail ? c.get("\(want)-thumbnail") : nil) ?? c.placeholder(want)
+        image.image = size != .thumbnail ? c.get("\(want)-thumbnail") : nil
         guard c.canLoad(want) else { return }
         task = Task { @MainActor [weak self] in
             if size != .thumbnail, c.get("\(want)-thumbnail") == nil, let t = await c.loadStored(want, .thumbnail),
-               let self, self.id == want { self.image.image = t }
+               let self, self.id == want, !Task.isCancelled { self.image.image = t }
             for attempt in 0..<2 {
                 if let img = await c.load(want, size) {
                     guard let self, self.id == want, !Task.isCancelled else { return }
-                    UIView.transition(with: self.image, duration: 0.15, options: [.transitionCrossDissolve, .allowUserInteraction]) {
-                        self.image.image = img
-                    }
+                    self.image.image = img
                     return
                 }
                 if Task.isCancelled { return }
@@ -358,13 +356,17 @@ final class DenseCell: UICollectionViewCell {
         image.image = nil
         guard c.hash(a.id) != nil || a.isLocalOnly else { return }
         let want = a.id
-        // Beim Wechsel in diese Stufe entstehen ~600 Kacheln auf einmal → Unschärfe-Bild und Datei vom iPhone
-        // im Hintergrund holen, sonst blockiert der Hauptthread über eine Sekunde.
+        task?.cancel()
         task = Task { @MainActor [weak self] in
-            let blur = await Task.detached(priority: .userInitiated) { c.placeholder(want) }.value
-            if let self, self.id == want, self.image.image == nil { self.image.image = blur }
             let img = load ? await c.load(want, .thumbnail) : await c.loadStored(want, .thumbnail)
-            if let self, let img, self.id == want { self.image.image = img }
+            guard let self, self.id == want, !Task.isCancelled else { return }
+            if let img { self.image.image = img; return }
+            // Die dichteste Stufe lädt nie vom Server. Nur bei fehlender Datei
+            // dort einen Ersatz zeigen, damit Offline-Kacheln nicht leer bleiben.
+            guard !load else { return }
+            let fallback = await Task.detached { c.placeholder(want) }.value
+            guard self.id == want, !Task.isCancelled, self.image.image == nil else { return }
+            self.image.image = fallback
         }
     }
 }
