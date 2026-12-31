@@ -109,7 +109,9 @@ final class VideoState {
             // Scheitert die Zeitlupen-Wiedergabe (z. B. unbekannte Tonspur), lieber normal abspielen als schwarz bleiben
             for _ in 0..<50 where slow.status == .unknown { try? await Task.sleep(for: .milliseconds(100)) }
             guard slow.status == .failed, self.id == want, p.currentItem === slow, let original else { return }
-            PerfLog.mark("Zeitlupe fehlgeschlagen, normale Wiedergabe: \(slow.error?.localizedDescription ?? "")")
+            // Error descriptions may contain a media URL or a local path.
+            let code = (slow.error as NSError?)?.code ?? 0
+            PerfLog.mark("Slow motion failed, resuming normal playback (code \(code))")
             p.replaceCurrentItem(with: AVPlayerItem(asset: original.asset))
             self.slowMo = nil
             self.duration = (try? await original.asset.load(.duration).seconds) ?? self.duration
