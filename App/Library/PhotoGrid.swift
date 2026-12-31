@@ -18,6 +18,9 @@ enum GridZoom {
 @MainActor
 final class GridController {
     fileprivate weak var view: GridCollectionView?
+    #if HOMEROLL_BENCHMARK && targetEnvironment(simulator)
+    var benchmarkGrid: UICollectionView? { view }
+    #endif
     /// Weich ans Ende (Neuestes) scrollen.
     func scrollToEnd() {
         guard let v = view else { return }

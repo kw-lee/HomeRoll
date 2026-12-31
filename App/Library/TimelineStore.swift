@@ -338,7 +338,12 @@ final class TimelineStore {
                     let id = ids[i], key = "\(id)-thumbnail"
                     guard cache.get(key) == nil, let hash = cache.hash(id) else { continue }
                     let image = await Task.detached(priority: .userInitiated) {
-                        OfflineStore.shared.data(.thumbnail, id).flatMap(ImageCache.decode)
+                        OfflineStore.shared.data(.thumbnail, id).flatMap { data in
+                            #if HOMEROLL_BENCHMARK && targetEnvironment(simulator)
+                            LaunchBenchmark.decodes.record(id)
+                            #endif
+                            return ImageCache.decode(data)
+                        }
                     }.value
                     guard self?.generation == gen else { return }
                     if let image, cache.hash(id) == hash, cache.get(key) == nil {

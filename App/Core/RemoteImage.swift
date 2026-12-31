@@ -216,6 +216,9 @@ final class ImageCache: @unchecked Sendable {
         guard let k = kind(size) else { return nil }
         let img = await Task.detached(priority: .userInitiated) { () -> UIImage? in
             guard let d = OfflineStore.shared.data(k, id) else { return nil }
+            #if HOMEROLL_BENCHMARK && targetEnvironment(simulator)
+            LaunchBenchmark.decodes.record(id)
+            #endif
             return ImageCache.decode(d)
         }.value
         if let img { set(key, img) }

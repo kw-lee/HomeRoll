@@ -2,7 +2,9 @@ import CoreSpotlight
 import Photos
 import SwiftUI
 
+#if !HOMEROLL_BENCHMARK || !targetEnvironment(simulator)
 @main
+#endif
 struct FotosApp: App {
     @UIApplicationDelegateAdaptor(HomeRollAppDelegate.self) private var delegate
     @State private var app = AppModel()
