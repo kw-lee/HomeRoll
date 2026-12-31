@@ -27,7 +27,7 @@ jobs:
           test "${sdk%%.*}" -ge 26
           if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
       - name: Build ad hoc IPA for SideStore
-        run: bash build-ipa.sh --local-sign -
+        run: bash build-ipa.sh --local-sign
       - name: Verify package and record checksum
         run: |
           ipa=build-ipa/HomeRoll.ipa
